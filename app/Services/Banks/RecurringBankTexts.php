@@ -72,12 +72,19 @@ final class RecurringBankTexts
     public function groupChain(iterable $transactions): ?array
     {
         $since = $this->since()->toDateString();
-        $rows = array_values(collect($transactions)
-            ->filter(static fn (BankTransaction $row): bool => $row->status === BankTransactionStatus::Booked
-                && (string) $row->booked_on?->toDateString() >= $since
-                && ! BankText::isFee($row->text))
-            ->sortBy([['booked_on', 'asc'], ['id', 'asc']])
-            ->all());
+        // The day of each row read once: every read of `booked_on` builds a new date
+        $days = [];
+
+        foreach ($transactions as $row) {
+            $day = (string) $row->booked_on?->toDateString();
+
+            if ($row->status === BankTransactionStatus::Booked && $day >= $since && ! BankText::isFee($row->text)) {
+                $days[] = [$day, $row->id, $row];
+            }
+        }
+
+        sort($days);
+        $rows = array_column($days, 2);
         $chains = $this->chains($rows);
 
         return $chains === [] ? null : $chains[array_key_last($chains)];
@@ -164,9 +171,12 @@ final class RecurringBankTexts
     private function chains(array $transactions): array
     {
         $byMonth = [];
+        $firstDays = [];
 
         foreach ($transactions as $transaction) {
-            $byMonth[$this->month($transaction)][] = $transaction;
+            $month = $this->month($transaction);
+            $byMonth[$month][] = $transaction;
+            $firstDays[$month] ??= (string) $transaction->booked_on?->toDateString();
         }
 
         // The days a saved planned item can still pay: the matcher's reach of a first read (`bank_feed.first_days`)
@@ -177,7 +187,7 @@ final class RecurringBankTexts
             $first = $firsts[0];
             $chain = [$first];
 
-            if ((string) $first->booked_on?->toDateString() < $reach) {
+            if ($firstDays[$month] < $reach) {
                 continue;
             }
 

@@ -69,7 +69,7 @@ final class BankGroupProposals
 
         foreach ($groups as $group) {
             $organizations = $this->organizationsIn($group, $context['organizations']);
-            $proposals[$group->key] = $this->pay($group, $organizations, $context) ?? $this->create($group, $organizations, $context['expenses']);
+            $proposals[$group->key] = $this->pay($group, $organizations, $context) ?? $this->create($group, $organizations, $context);
         }
 
         return $proposals;
@@ -96,7 +96,7 @@ final class BankGroupProposals
     /**
      * What the proposals of every group are made from, read once.
      *
-     * @return array{organizations: Collection<int, Organization>, expense: list<PlannedExpense>, income: list<PlannedIncome>, expenses: Collection<int, Expense>}
+     * @return array{organizations: Collection<int, Organization>, expense: list<PlannedExpense>, income: list<PlannedIncome>, expenses: Collection<int, Expense>, byCents: array<int, list<array{0: int, 1: int}>>}
      */
     private function context(): array
     {
@@ -114,11 +114,21 @@ final class BankGroupProposals
         /** @var list<PlannedIncome> $income */
         $income = $this->open($incomeQuery, $takenIncomes)->get()->all();
 
+        $expenses = new Collection(Expense::query()->with(['category', 'organization'])->whereNotNull('date')->where('date', '>=', $since)->latest('date')->latest('id')->get()->all());
+        // The expenses by amount, each as its place in the list (the latest first) and its day: a group looks up the
+        // amounts of its movements instead of going through every expense of the year
+        $byCents = [];
+
+        foreach ($expenses->values() as $place => $recorded) {
+            $byCents[Money::absCents($recorded->amount)][] = [$place, $this->dayNumber($recorded->date?->toDateString() ?? 'today')];
+        }
+
         return [
             'organizations' => new Collection(Organization::query()->get()->all()),
             'expense' => $expense,
             'income' => $income,
-            'expenses' => new Collection(Expense::query()->with(['category', 'organization'])->whereNotNull('date')->where('date', '>=', $since)->latest('date')->latest('id')->get()->all()),
+            'expenses' => $expenses->values(),
+            'byCents' => $byCents,
         ];
     }
 
@@ -171,19 +181,40 @@ final class BankGroupProposals
 
     /**
      * The expense to create like a recorded one, when there is one. Only for money that went out: recorded expenses
-     * are what the proposal is made from.
+     * are what the proposal is made from. The latest recorded expense of an organization in the text, or with the
+     * amount of a movement and a date within seven days of it.
      *
      * @param  BankGroup  $group  the group
      * @param  Collection<int, Organization>  $organizations  the organizations that are in the text of every movement
-     * @param  Collection<int, Expense>  $expenses  the expenses of the last twelve months, the latest first
+     * @param  array{expenses: Collection<int, Expense>, byCents: array<int, list<array{0: int, 1: int}>>}  $context  the expenses of the last twelve months, the latest first, and by amount
      */
-    private function create(BankGroup $group, Collection $organizations, Collection $expenses): ?BankFilterDraft
+    private function create(BankGroup $group, Collection $organizations, array $context): ?BankFilterDraft
     {
         if ($group->kind !== 'expense') {
             return null;
         }
 
-        $like = $expenses->first(fn (Expense $expense): bool => $organizations->contains('id', $expense->organization_id) || $this->closeToAMovement($group, $expense));
+        $ids = $organizations->pluck('id')->all();
+        $found = $ids === [] ? false : $context['expenses']->search(static fn (Expense $expense): bool => in_array($expense->organization_id, $ids, true));
+        $place = is_int($found) ? $found : PHP_INT_MAX;
+
+        foreach ($group->transactions as $row) {
+            $booked = $row->booked_on ?? $row->value_on;
+
+            if ($booked === null) {
+                continue;
+            }
+
+            $day = $this->dayNumber($booked->toDateString());
+
+            foreach ($context['byCents'][Money::absCents($row->amount)] ?? [] as [$candidate, $recordedDay]) {
+                if ($candidate < $place && abs($recordedDay - $day) <= self::DAYS) {
+                    $place = $candidate;
+                }
+            }
+        }
+
+        $like = $context['expenses']->get($place);
 
         if (! $like instanceof Expense) {
             return null;
@@ -237,22 +268,13 @@ final class BankGroupProposals
     }
 
     /**
-     * Whether an expense has the amount and a date within seven days of a movement of the group.
+     * A calendar day as a number of days, to compare two days without building dates.
      *
-     * @param  BankGroup  $group  the group
-     * @param  Expense  $expense  the recorded expense
+     * @param  string  $date  the day, `Y-m-d`
      */
-    private function closeToAMovement(BankGroup $group, Expense $expense): bool
+    private function dayNumber(string $date): int
     {
-        $day = CarbonImmutable::parse($expense->date?->toDateString() ?? 'today', 'UTC');
-
-        return $group->transactions->contains(function (BankTransaction $row) use ($expense, $day): bool {
-            $booked = $row->booked_on ?? $row->value_on;
-
-            return $booked !== null
-                && Money::absCents($row->amount) === Money::absCents($expense->amount)
-                && abs($day->diffInDays(CarbonImmutable::parse($booked->toDateString(), 'UTC'))) <= self::DAYS;
-        });
+        return intdiv((int) strtotime($date.' 00:00:00 UTC'), 86400);
     }
 
     /**
