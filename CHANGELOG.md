@@ -2,6 +2,11 @@
 
 All notable changes to Fameja.app.
 
+## [2.9.1] - 2026-11-28
+
+### From the bank
+- Saving a filter now also joins the commissions still to sort to the expenses of the debits it had already settled in the last 90 days, following its current commission rule (for example after switching from automatic search to commission words).
+
 ## [2.9.0] - 2026-11-28
 
 ### From the bank

@@ -1,5 +1,17 @@
 [
     {
+        "version": "2.9.1",
+        "date": "2026-11-28",
+        "notes": {
+            "it": [
+                "Quando salvi un filtro in Dalla banca, le commissioni ancora da sistemare che riconosce si uniscono alle spese che aveva già sistemato negli ultimi 90 giorni."
+            ],
+            "en": [
+                "When you save a filter in From the bank, the fees still to sort that it recognizes now join the expenses it had already sorted in the last 90 days."
+            ]
+        }
+    },
+    {
         "version": "2.9.0",
         "date": "2026-11-28",
         "notes": {
