@@ -22,7 +22,7 @@ use Throwable;
  */
 final readonly class MatchBankTransactions
 {
-    public function __construct(private BankFilters $filters, private ApplyBankFilter $apply, private BankSplit $split, private SettleFromBank $settle) {}
+    public function __construct(private BankFilters $filters, private ApplyBankFilter $apply, private BankSplit $split, private SettleFromBank $settle, private AttachBankFee $attachFee) {}
 
     /**
      * Applies to every transaction the filter that settles it (`BankFilters::settling()`): the only one that takes
@@ -91,7 +91,39 @@ final readonly class MatchBankTransactions
             }
         }
 
+        $this->joinFees($filter);
+
         return $settled;
+    }
+
+    /**
+     * Joins to their expenses the commissions still to sort of the debits the filter had already settled, as its
+     * commission rule says now: a filter changed from `auto` to commission words finds the commissions that `auto`
+     * missed (the bank cuts the mandate in the text of a commission). Only the debits of the last days of a first read
+     * (90); `AttachBankFee::handle()` locks the commission first and does nothing when it is not to sort any more or
+     * the expense has one already. A failure is reported and the others go on.
+     *
+     * @param  BankFilter  $filter  The filter, saved.
+     */
+    private function joinFees(BankFilter $filter): void
+    {
+        $debits = $this->safely(fn (): array => BankTransaction::query()
+            ->where('bank_filter_id', $filter->id)
+            ->whereNotNull('expense_id')
+            ->where(static fn ($query) => $query->whereNull('matched_by')->orWhere('matched_by', '!=', BankMatchSource::Fee))
+            ->where('booked_on', '>=', now()->subDays(config()->integer('bank_feed.first_days'))->toDateString())
+            ->oldest('booked_on')
+            ->orderBy('id')
+            ->get()
+            ->all(), []);
+
+        foreach ($debits as $debit) {
+            $this->safely(function () use ($debit, $filter): bool {
+                $this->attachFee->forDebit($debit, $filter);
+
+                return true;
+            });
+        }
     }
 
     /**
