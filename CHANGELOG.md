@@ -2,6 +2,11 @@
 
 All notable changes to Fameja.app.
 
+## [2.9.2] - 2026-11-28
+
+### From the bank
+- The page loads faster: group proposals look up expenses by amount instead of comparing every movement with every expense of the last twelve months, and each row's date is read once for monthly runs (locally about 500 ms to 120 ms on 279 movements)
+
 ## [2.9.1] - 2026-11-28
 
 ### From the bank

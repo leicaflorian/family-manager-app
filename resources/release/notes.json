@@ -1,5 +1,17 @@
 [
     {
+        "version": "2.9.2",
+        "date": "2026-11-28",
+        "notes": {
+            "it": [
+                "Ora la pagina Dalla banca ti si apre più velocemente."
+            ],
+            "en": [
+                "The From the bank page now opens faster for you."
+            ]
+        }
+    },
+    {
         "version": "2.9.1",
         "date": "2026-11-28",
         "notes": {
