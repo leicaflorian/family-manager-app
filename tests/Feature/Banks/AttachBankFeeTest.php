@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Actions\Banks\AttachBankFee;
 use App\Actions\Banks\DetachBankFee;
 use App\Actions\Banks\LinkRecordedMovement;
+use App\Actions\Banks\SaveBankFilter;
 use App\Actions\Banks\SyncBankConnection;
 use App\Contracts\BankFeed;
 use App\Enums\BankFilterAction;
@@ -302,5 +303,37 @@ test('a later commission is not joined to a debit whose filter does not recognis
 
         expect($fee->refresh()->expense_id)->toBeNull()
             ->and((float) $expense->refresh()->amount)->toBe(10.0);
+    });
+});
+
+test('saving a filter with commission words joins the commissions left to sort of the debits it had already settled', function (): void {
+    insideBianchi(function (): void {
+        $account = attachBankFeeAccount();
+        $filter = BankFilter::factory()->create([
+            'family_id' => $account->family_id, 'name' => 'Amazon', 'contains' => ['AMAZON'], 'excludes' => ['COMMISSIONI'],
+            'direction' => 'expense', 'financial_account_id' => $account->id,
+            'action' => BankFilterAction::Create, 'title' => 'Amazon', 'fee_mode' => BankFilterFee::Auto,
+        ]);
+        $expense = Expense::factory()->create(['family_id' => $account->family_id, 'amount' => 16.99, 'fee_amount' => null, 'date' => '2026-11-20']);
+        $debit = attachBankFeeRow('2026-11-20', '-16.99', false, [
+            'text' => 'DOMICILIAZIONE (ADDEBITO DIRETTO SEPA) AMAZON PAYMENTS EURO CID.DE94ZZZ00000561653 MAN.U6T,IEYX6NG5M09RF((S+Z9K(JS9KE',
+            'expense_id' => $expense->id, 'matched_by' => BankMatchSource::Rule, 'bank_filter_id' => $filter->id,
+        ]);
+        // The bank cuts the text of the commission, so the mandate is not the same and `auto` does not find it
+        $fee = attachBankFeeRow('2026-11-20', '-0.40', false, [
+            'text' => 'COMMISSIONI DOMICILIAZIONE (ADDEBITO DIRETTO SEPA) AMAZON PAYMENTS EURO CID.DE94ZZZ00000561653 MAN.U6T,IEYX6NG5M09RF((S+Z9K',
+        ]);
+
+        resolve(SaveBankFilter::class)->handle([
+            'name' => 'Amazon', 'contains' => ['AMAZON'], 'excludes' => ['COMMISSIONI'], 'direction' => 'expense',
+            'financial_account_id' => $account->id, 'action' => 'create', 'title' => 'Amazon',
+            'fee_mode' => 'words', 'fee_contains' => ['COMMISSIONI DOMICILIAZIONE (ADDEBITO DIRETTO SEPA) AMAZON'], 'fee_excludes' => [],
+        ], $filter);
+
+        expect($fee->refresh()->expense_id)->toBe($expense->id)
+            ->and($fee->matched_by)->toBe(BankMatchSource::Fee)
+            ->and((float) $expense->refresh()->amount)->toBe(17.39)
+            ->and((float) $expense->fee_amount)->toBe(0.4)
+            ->and($debit->refresh()->expense_id)->toBe($expense->id);
     });
 });
